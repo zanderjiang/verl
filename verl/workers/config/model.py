@@ -85,6 +85,10 @@ class HFModelConfig(BaseConfig):
         "mtp",
     }
 
+    enable_isoexec: bool = False
+    # Internal resolved policy-scoring temperature; derived from rollout by the driver.
+    isoexec_score_temperature: float = 1.0
+
     path: str = MISSING
     local_path: Optional[str] = None
     hf_config_path: Optional[str] = None

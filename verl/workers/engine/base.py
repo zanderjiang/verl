@@ -441,5 +441,12 @@ class EngineRegistry:
         Raises:
             NotImplementedError: If the engine key in the config does not match any known engines.
         """
-        engine_cls = cls.get_engine_cls(model_type, backend)
+        model_config = kwargs.get("model_config", args[0] if args else None)
+        if getattr(model_config, "enable_isoexec", False):
+            from isoexec.integrations.verl.config import engine_class
+
+            engine_config = kwargs.get("engine_config", args[1] if len(args) > 1 else None)
+            engine_cls = engine_class(model_type, backend, model_config, engine_config)
+        else:
+            engine_cls = cls.get_engine_cls(model_type, backend)
         return engine_cls(*args, **kwargs)

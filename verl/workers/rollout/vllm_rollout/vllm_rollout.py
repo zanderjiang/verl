@@ -238,10 +238,19 @@ class ServerAdapter(BaseRollout):
             bucket_size_mb=bucket_size_mb,
             use_shm=self.use_shm,
         )
-        await sender.async_send_weights(weights)
+        try:
+            await sender.async_send_weights(weights)
+        finally:
+            if self.model_config.enable_isoexec:
+                from isoexec.integrations.verl.weights import close_weights
+
+                close_weights(weights)
 
         if future is not None:
             await future
+
+        if self.model_config.enable_isoexec and not self.config.free_cache_engine:
+            await self._execute_method("isoexec_verify_after_wake")
 
         # reset caches after updating weights
         if self._has_server:

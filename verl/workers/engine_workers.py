@@ -86,6 +86,10 @@ class TrainingWorker(Worker, DistProfilerExtension):
 
         from verl.workers.engine import BaseEngine, EngineRegistry
 
+        if config.model_config.enable_isoexec:
+            from isoexec.runtimes.megatron.communicators import prepare_environment
+
+            prepare_environment()
         initialize_global_process_group_ray(timeout_second=None)
 
         set_numa_affinity()

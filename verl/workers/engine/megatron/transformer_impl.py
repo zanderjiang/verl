@@ -268,7 +268,11 @@ class MegatronEngine(BaseEngine):
             _validate_dcp_world_size(dpcp_size)
             extra_args["dynamic_context_parallel"] = self.engine_config.dynamic_context_parallel
 
-        mpu.initialize_model_parallel(
+        initialize_model_parallel = mpu.initialize_model_parallel
+        if self.model_config.enable_isoexec:
+            from isoexec.runtimes.megatron.communicators import initialize_model_parallel
+
+        initialize_model_parallel(
             tensor_model_parallel_size=self.engine_config.tensor_model_parallel_size,
             pipeline_model_parallel_size=self.engine_config.pipeline_model_parallel_size,
             virtual_pipeline_model_parallel_size=self.engine_config.virtual_pipeline_model_parallel_size,

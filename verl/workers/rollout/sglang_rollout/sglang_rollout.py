@@ -323,6 +323,12 @@ class ServerAdapter(BaseRollout):
         """
         await self._init_server_adapter()
 
+        if self.model_config.enable_isoexec:
+            from isoexec.integrations.verl.sglang import update_weights
+
+            await update_weights(self, weights, global_steps, wire_format)
+            return
+
         # Delta checkpoint-engine wire (standalone replicas): the generator yields
         # per-flush sparse payloads, applied in place through the verl custom
         # weight loader. Hybrid replicas pass full (name, tensor) pairs with no

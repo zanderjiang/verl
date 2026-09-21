@@ -13,6 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import dataclasses
 import pickle
 from typing import Any, Iterator, Optional
 
@@ -24,6 +25,17 @@ from verl.utils.device import get_device_name
 from verl.workers.rollout.utils import ensure_async_iterator
 
 SGLANG_LORA_NAME = "verl_actor_lora_name"
+
+
+def decode_graph_capture_kwargs(server_args_cls, capture_sizes):
+    """Forward explicit decode sizes across SGLang's phase-specific ABI change."""
+    if capture_sizes is None:
+        return {}
+    names = {field.name for field in dataclasses.fields(server_args_cls)}
+    for name in ("cuda_graph_bs_decode", "cuda_graph_bs"):
+        if name in names:
+            return {name: list(capture_sizes)}
+    raise ValueError("This SGLang ServerArgs has no supported decode CUDA graph size field")
 
 _DEEPSEEK_V4_FUSION_MEMBERS = (
     ("wq_a.weight", "wkv.weight"),

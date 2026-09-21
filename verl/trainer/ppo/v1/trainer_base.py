@@ -119,6 +119,10 @@ class PPOTrainer(ABC):
 
     def __init__(self, config: DictConfig):
         self.config = config
+        if config.actor_rollout_ref.model.enable_isoexec:
+            from isoexec.integrations.verl.training import prepare
+
+            prepare(config)
         self.checkpoint_callback = build_checkpoint_callback(config)
         self.use_critic = need_critic(self.config)
         self.use_reference_policy = need_reference_policy(self.config)
@@ -301,6 +305,10 @@ class PPOTrainer(ABC):
                     OmegaConf.select(self.config.global_profiler.global_tool_config.nsys, "worker_nsight_options")
                 )
         wg_kwargs["device_name"] = self.config.trainer.device
+        if self.config.actor_rollout_ref.model.enable_isoexec:
+            from isoexec.integrations.verl.training import worker_environment
+
+            wg_kwargs["worker_env"] = worker_environment(self.config)
         logger.info(f"worker group kwargs: {wg_kwargs}")
 
         for resource_pool, class_dict in self.resource_pool_to_cls.items():
@@ -1659,6 +1667,8 @@ class PPOTrainer(ABC):
         assert len(output) == len(batch)
 
         fields = ["entropy", "log_probs", "response_mask"]
+        if self.config.actor_rollout_ref.model.enable_isoexec:
+            fields.append("input_ids")
         if self.config.actor_rollout_ref.rollout.calculate_log_probs:
             fields.extend(["responses", "rollout_log_probs"])
         data = tq.kv_batch_get(keys=batch.keys, partition_id=batch.partition_id, select_fields=fields)
@@ -1671,6 +1681,10 @@ class PPOTrainer(ABC):
         )
 
         data = DataProto(batch=data.to_padded_tensor())
+        if self.config.actor_rollout_ref.model.enable_isoexec:
+            from isoexec.integrations.verl.training import check_scores
+
+            metrics.update(check_scores(data))
 
         # 3. calculate actor entroy metrics
         actor_config = self.config.actor_rollout_ref.actor

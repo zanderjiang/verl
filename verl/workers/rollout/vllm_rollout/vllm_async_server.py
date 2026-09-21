@@ -453,6 +453,11 @@ class vLLMHttpServer:
         if self._disaggregation_role != "null":
             args["kv_transfer_config"] = json.dumps(self._disaggregation_kv_transfer_config)
 
+        if self.model_config.enable_isoexec:
+            from isoexec.integrations.verl.rollout import configure
+
+            args = configure("vllm", self.model_config, self.config, args)
+
         server_args = ["serve", self.model_config.local_path] + build_cli_args_from_config(args)
 
         if self.replica_rank == 0:
@@ -852,6 +857,9 @@ class vLLMHttpServer:
             await self.engine.reset_prefix_cache(reset_connector=True)
         elif self.rollout_mode == RolloutMode.STANDALONE:
             logger.info("skip wake_up in standalone mode")
+
+        if self.model_config.enable_isoexec and (tags is None or "kv_cache" in tags):
+            await self.engine.collective_rpc("isoexec_verify_after_wake")
 
     async def sleep(self):
         if self.node_rank != 0 or not self.config.free_cache_engine:
@@ -1376,6 +1384,10 @@ class vLLMReplica(RolloutReplica):
                 **{var: "1" for var in get_platform().ray_noset_envvars()},
                 **get_platform().rollout_env_vars(),
             }
+            if self.model_config.enable_isoexec:
+                from isoexec.runtimes.environment import resolved_environment
+
+                env_vars.update(resolved_environment(self.model_config.path))
 
             server = self.server_class.options(
                 scheduling_strategy=ray.util.scheduling_strategies.NodeAffinitySchedulingStrategy(

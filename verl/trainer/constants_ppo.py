@@ -151,4 +151,15 @@ def get_ppo_ray_runtime_env(config=None):
         val = os.environ.get(key)
         if val is not None:
             runtime_env["env_vars"][key] = val
+    if config is not None:
+        from omegaconf import OmegaConf
+
+        if OmegaConf.select(config, "actor_rollout_ref.model.enable_isoexec", default=False):
+            from isoexec.runtimes.environment import resolved_environment
+
+            # Resolve the numerical profile before the task runner and rollout
+            # actors import kernels. Applying it only to trainer workers leaves
+            # SGLang with the native VLLM_BATCH_INVARIANT=0 default above.
+            model_path = config.actor_rollout_ref.model.path
+            runtime_env["env_vars"].update(resolved_environment(model_path))
     return runtime_env

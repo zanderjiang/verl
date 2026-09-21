@@ -49,3 +49,18 @@ def test_nvtx_injection_override_can_be_opted_out():
         env_vars = get_ppo_ray_runtime_env(_config("torch"))["env_vars"]
 
     assert NVTX_INJECTION_ENV not in env_vars
+
+
+def test_isoexec_numerical_profile_reaches_rollout_parent(monkeypatch):
+    monkeypatch.delenv("VLLM_BATCH_INVARIANT", raising=False)
+    monkeypatch.delenv("ISOEXEC_MOE_PIK_FC2", raising=False)
+    config = OmegaConf.create({"actor_rollout_ref": {"model": {
+        "enable_isoexec": True, "path": "/model/checkpoint"}}})
+    env = get_ppo_ray_runtime_env(config)["env_vars"]
+    assert env["VLLM_BATCH_INVARIANT"] == "1"
+    assert env["ISOEXEC_MOE_PIK_FC2"] == "1"
+    assert env["ISOEXEC_MODEL_PATH"] == "/model/checkpoint"
+    config.actor_rollout_ref.model.enable_isoexec = False
+    env = get_ppo_ray_runtime_env(config)["env_vars"]
+    assert env["VLLM_BATCH_INVARIANT"] == "0"
+    assert "ISOEXEC_MODEL_PATH" not in env

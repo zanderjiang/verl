@@ -329,6 +329,10 @@ class RayPPOTrainer:
         self.tokenizer = tokenizer
         self.processor = processor
         self.config = config
+        if config.actor_rollout_ref.model.enable_isoexec:
+            from isoexec.integrations.verl.training import prepare
+
+            prepare(config)
 
         self.hybrid_engine = config.actor_rollout_ref.hybrid_engine
         assert self.hybrid_engine, "Currently, only support hybrid engine"
@@ -866,6 +870,10 @@ class RayPPOTrainer:
                     OmegaConf.select(self.config.global_profiler.global_tool_config.nsys, "worker_nsight_options")
                 )
         wg_kwargs["device_name"] = self.device_name
+        if self.config.actor_rollout_ref.model.enable_isoexec:
+            from isoexec.integrations.verl.training import worker_environment
+
+            wg_kwargs["worker_env"] = worker_environment(self.config)
 
         for resource_pool, class_dict in self.resource_pool_to_cls.items():
             if not class_dict:
@@ -1608,6 +1616,10 @@ class RayPPOTrainer:
                                     "it should not be set when using R2 mode."
                                 )
                             batch = batch.union(old_log_prob)
+                            if self.config.actor_rollout_ref.model.enable_isoexec:
+                                from isoexec.integrations.verl.training import check_scores
+
+                                metrics.update(check_scores(batch))
                             if "rollout_log_probs" in batch.batch.keys():
                                 # TODO: we may want to add diff of probs too.
                                 from verl.utils.debug.metrics import calculate_debug_metrics

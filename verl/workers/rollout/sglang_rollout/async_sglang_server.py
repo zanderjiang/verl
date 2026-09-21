@@ -41,10 +41,11 @@ from sglang.srt.managers.io_struct import (
     ResumeMemoryOccupationReqInput,
 )
 from sglang.srt.managers.tokenizer_manager import ServerStatus
+from sglang.srt.server_args import PortArgs
 
 from verl.plugin.platform import get_platform
 from verl.utils.config import omega_conf_to_dataclass
-from verl.utils.device import get_visible_devices_keyword
+from verl.utils.device import get_resource_name, get_visible_devices_keyword
 from verl.utils.net_utils import get_free_port, is_valid_ipv6_address
 from verl.utils.profiler import (
     build_rollout_dist_profiler,
@@ -58,6 +59,7 @@ from verl.workers.rollout.replica import RolloutMode, RolloutReplica, TokenOutpu
 from verl.workers.rollout.sglang_rollout.sglang_rollout import _set_envs_and_config
 from verl.workers.rollout.sglang_rollout.utils import (
     SGLANG_LORA_NAME,
+    decode_graph_capture_kwargs,
     lora_rank_of,
     lora_served_as_adapter,
     sglang_lora_target_modules,
@@ -324,6 +326,8 @@ class SGLangHttpServer:
             "nnodes": self.nnodes,
             "trust_remote_code": self.model_config.trust_remote_code,
             "max_running_requests": self.config.get("max_num_seqs", None),
+            "context_length": self.config.max_model_len,
+            **decode_graph_capture_kwargs(ServerArgs, self.config.cudagraph_capture_sizes),
             "log_level": "error",
             "mm_attention_backend": mm_attention_backend,
             "attention_backend": attention_backend,
@@ -409,13 +413,27 @@ class SGLangHttpServer:
         # https://github.com/sgl-project/sglang/blob/main/python/sglang/srt/entrypoints/http_server.py
         sglang.srt.entrypoints.engine._set_envs_and_config = _set_envs_and_config
         os.environ["SGLANG_BLOCK_NONZERO_RANK_CHILDREN"] = "0"
+        if self.model_config.enable_isoexec:
+            from isoexec.integrations.verl.rollout import configure
+
+            args = configure("sglang", self.model_config, self.config, args)
+
         server_args = ServerArgs(**args)
-        self.tokenizer_manager, self.template_manager, self.scheduler_info, *_ = Engine._launch_subprocesses(
+        launch_result = Engine._launch_subprocesses(
             server_args=server_args,
             init_tokenizer_manager_func=sglang.srt.entrypoints.engine.init_tokenizer_manager,
             run_scheduler_process_func=sglang.srt.entrypoints.engine.run_scheduler_process,
             run_detokenizer_process_func=sglang.srt.entrypoints.engine.run_detokenizer_process,
         )
+        self.tokenizer_manager, self.template_manager = launch_result[:2]
+        if isinstance(launch_result[2], PortArgs):
+            # Current SGLang returns ports and a SchedulerInitResult, and
+            # its HTTP server uses the first scheduler's metadata.
+            self.scheduler_info = launch_result[3].scheduler_infos[0]
+            if self.tokenizer_manager is not None:
+                self.tokenizer_manager._subprocess_watchdog = launch_result[4]
+        else:
+            self.scheduler_info = launch_result[2]
 
         # In multi-node cases, non-zero rank nodes should not launch http server.
         if self.node_rank > 0:
@@ -615,6 +633,10 @@ class SGLangHttpServer:
             request["bootstrap_port"] = bootstrap_port
             request["bootstrap_room"] = bootstrap_room
 
+        if self.model_config.enable_isoexec:
+            from isoexec.integrations.verl.sglang import sampling_parameters
+
+            request["sampling_params"] = sampling_parameters(sampling_params, request_id, self.config.seed)
         generate_request = GenerateReqInput(**request)
 
         # Add lora request
@@ -766,11 +788,15 @@ class SGLangReplica(RolloutReplica):
             f"worker number {len(self.workers)} not equal to world size {self.world_size}"
         )
 
-        # get (node_id, CUDA_VISIBLE_DEVICES) of all workers
+        # Use assigned devices, including when trainer workers have a shared
+        # CUDA view for symmetric memory. Visible devices need not be allocated.
         worker_infos = await asyncio.gather(
             *[
                 worker.__ray_call__.remote(
-                    lambda self: (ray.get_runtime_context().get_node_id(), os.environ[visible_devices_keyword])
+                    lambda self: (
+                        ray.get_runtime_context().get_node_id(),
+                        ",".join(map(str, ray.get_runtime_context().get_accelerator_ids()[get_resource_name()])),
+                    )
                 )
                 for worker in self.workers
             ]
@@ -778,11 +804,6 @@ class SGLangReplica(RolloutReplica):
         worker_cuda_visible_devices = [worker_info[1] for worker_info in worker_infos]
         worker_node_ids = [worker_info[0] for worker_info in worker_infos]
         base_gpu_id = 0
-        infer_tp = self.config.tensor_model_parallel_size * self.config.data_parallel_size
-        replica_world_size = infer_tp * self.config.pipeline_model_parallel_size
-        if os.environ.get(f"RAY_EXPERIMENTAL_NOSET_{visible_devices_keyword}", None):
-            logger.warning(f"RAY_EXPERIMENTAL_NOSET_{visible_devices_keyword} is set True!")
-            base_gpu_id = (0 + self.replica_rank * replica_world_size) % self.gpus_per_node
         # create server actor in each node with node affinity and cuda visible devices
         for node_rank in range(self.nnodes):
             workers = self.workers[
@@ -812,17 +833,20 @@ class SGLangReplica(RolloutReplica):
                 name = f"sglang_server_teacher_{self.replica_rank}_{node_rank}{self.name_suffix}"
             else:
                 name = f"sglang_server_{self.replica_rank}_{node_rank}{self.name_suffix}"
+            env_vars = {
+                **{var: "1" for var in get_platform().ray_noset_envvars()},
+                **get_platform().rollout_env_vars(),
+            }
+            if self.model_config.enable_isoexec:
+                from isoexec.runtimes.environment import resolved_environment
+
+                env_vars.update(resolved_environment(self.model_config.path))
             server = self.server_class.options(
                 scheduling_strategy=ray.util.scheduling_strategies.NodeAffinitySchedulingStrategy(
                     node_id=node_id,
                     soft=False,
                 ),
-                runtime_env={
-                    "env_vars": {
-                        **{var: "1" for var in get_platform().ray_noset_envvars()},
-                        **get_platform().rollout_env_vars(),
-                    }
-                },
+                runtime_env={"env_vars": env_vars},
                 name=name,
                 max_concurrency=self.max_concurrency,
             ).remote(

@@ -6,6 +6,9 @@
 
 _target_: verl.workers.config.HFModelConfig
 
+# Enable IsoExec model numerics on the selected trainer and rollout backends.
+enable_isoexec: false
+
 # path to the huggingface model
 path: ~/models/deepseek-llm-7b-chat
 

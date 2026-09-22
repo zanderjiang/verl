@@ -449,6 +449,7 @@ actor_rollout_ref:
       ib_device: null
   model:
     _target_: verl.workers.config.HFModelConfig
+    enable_isoexec: false
     path: ~/models/deepseek-llm-7b-chat
     hf_config_path: null
     tokenizer_path: null
@@ -711,6 +712,7 @@ critic:
   nccl_timeout: 600
   model:
     _target_: verl.workers.config.HFModelConfig
+    enable_isoexec: false
     path: ~/models/deepseek-llm-7b-chat
     hf_config_path: null
     tokenizer_path: null

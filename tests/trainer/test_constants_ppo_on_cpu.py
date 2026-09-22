@@ -13,7 +13,9 @@
 # limitations under the License.
 
 import os
-from unittest.mock import patch
+import sys
+from types import ModuleType
+from unittest.mock import Mock, patch
 
 from omegaconf import OmegaConf
 
@@ -53,14 +55,19 @@ def test_nvtx_injection_override_can_be_opted_out():
 
 def test_isoexec_numerical_profile_reaches_rollout_parent(monkeypatch):
     monkeypatch.delenv("VLLM_BATCH_INVARIANT", raising=False)
-    monkeypatch.delenv("ISOEXEC_MOE_PIK_FC2", raising=False)
-    config = OmegaConf.create({"actor_rollout_ref": {"model": {
-        "enable_isoexec": True, "path": "/model/checkpoint"}}})
+    integration = ModuleType("isoexec.runtimes.environment")
+    integration.resolved_environment = Mock(
+        return_value={"VLLM_BATCH_INVARIANT": "1", "ISOEXEC_MODEL_PATH": "/model/checkpoint"}
+    )
+    monkeypatch.setitem(sys.modules, integration.__name__, integration)
+    config = OmegaConf.create({"actor_rollout_ref": {"model": {"enable_isoexec": True, "path": "/model/checkpoint"}}})
     env = get_ppo_ray_runtime_env(config)["env_vars"]
     assert env["VLLM_BATCH_INVARIANT"] == "1"
-    assert env["ISOEXEC_MOE_PIK_FC2"] == "1"
     assert env["ISOEXEC_MODEL_PATH"] == "/model/checkpoint"
+    integration.resolved_environment.assert_called_once_with("/model/checkpoint")
+    integration.resolved_environment.reset_mock()
     config.actor_rollout_ref.model.enable_isoexec = False
     env = get_ppo_ray_runtime_env(config)["env_vars"]
     assert env["VLLM_BATCH_INVARIANT"] == "0"
     assert "ISOEXEC_MODEL_PATH" not in env
+    integration.resolved_environment.assert_not_called()

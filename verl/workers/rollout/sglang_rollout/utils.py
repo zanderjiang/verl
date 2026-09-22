@@ -37,6 +37,7 @@ def decode_graph_capture_kwargs(server_args_cls, capture_sizes):
             return {name: list(capture_sizes)}
     raise ValueError("This SGLang ServerArgs has no supported decode CUDA graph size field")
 
+
 _DEEPSEEK_V4_FUSION_MEMBERS = (
     ("wq_a.weight", "wkv.weight"),
     ("wq_a.scale", "wkv.scale"),

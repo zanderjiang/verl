@@ -307,11 +307,17 @@ class vLLMHttpServer:
         compilation_config = engine_kwargs.pop("compilation_config", None) or {}
         if isinstance(compilation_config, str):
             compilation_config = json.loads(compilation_config)
-        compilation_config.setdefault("cudagraph_mode", "FULL_AND_PIECEWISE")
+        # Let the IsoExec adapter choose omitted modes and validate explicit ones.
+        if not self.model_config.enable_isoexec:
+            compilation_config.setdefault("cudagraph_mode", "FULL_AND_PIECEWISE")
 
         # FULL cuda graph is not yet supported with DCP, downgrade to PIECEWISE
         dcp_size = engine_kwargs.get("decode_context_parallel_size", 1) or 1
-        if dcp_size > 1 and compilation_config["cudagraph_mode"] == "FULL_AND_PIECEWISE":
+        if (
+            not self.model_config.enable_isoexec
+            and dcp_size > 1
+            and compilation_config.get("cudagraph_mode") == "FULL_AND_PIECEWISE"
+        ):
             logger.warning(
                 "FULL cuda graph is not supported with DCP (decode_context_parallel_size=%d), "
                 "downgrading cudagraph_mode to PIECEWISE.",

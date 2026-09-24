@@ -88,6 +88,8 @@ class HFModelConfig(BaseConfig):
     enable_isoexec: bool = False
     # Internal resolved policy-scoring temperature; derived from rollout by the driver.
     isoexec_score_temperature: float = 1.0
+    # Internal serializable deployment declaration, filled by the framework adapter.
+    isoexec_config: Optional[dict[str, Any]] = None
 
     path: str = MISSING
     local_path: Optional[str] = None
@@ -157,13 +159,25 @@ class HFModelConfig(BaseConfig):
         if self.tokenizer_path is None:
             self.tokenizer_path = self.path
 
-        self.local_path = copy_to_local(self.path, use_shm=self.use_shm)
+        revision_kwargs = {}
+        source_path = self.path
+        if self.enable_isoexec and self.isoexec_config:
+            revision = self.isoexec_config.get("model_revision")
+            if revision is not None:
+                revision_kwargs["revision"] = revision
+                if self.use_shm:
+                    from isoexec.runtimes.checkpoint import local_checkpoint
+
+                    source_path = local_checkpoint(self.path, revision=revision)
+        self.local_path = copy_to_local(source_path, use_shm=self.use_shm)
 
         # construct tokenizer
         if self.load_tokenizer:
-            self.local_tokenizer_path = copy_to_local(self.tokenizer_path, use_shm=self.use_shm)
-            self.tokenizer = hf_tokenizer(self.local_tokenizer_path, trust_remote_code=self.trust_remote_code)
-            self.processor = hf_processor(self.local_tokenizer_path, trust_remote_code=self.trust_remote_code)
+            tokenizer_source = source_path if self.tokenizer_path == self.path else self.tokenizer_path
+            tokenizer_kwargs = revision_kwargs if self.tokenizer_path == self.path else {}
+            self.local_tokenizer_path = copy_to_local(tokenizer_source, use_shm=self.use_shm)
+            self.tokenizer = hf_tokenizer(self.local_tokenizer_path, trust_remote_code=self.trust_remote_code, **tokenizer_kwargs)
+            self.processor = hf_processor(self.local_tokenizer_path, trust_remote_code=self.trust_remote_code, **tokenizer_kwargs)
 
         # For base models (e.g. Qwen3.5-2b-Base), the processor may not have a chat_template
         # while the tokenizer does. Sync it so that processor.apply_chat_template() works.
@@ -180,9 +194,11 @@ class HFModelConfig(BaseConfig):
             else:
                 self.tokenizer.chat_template = self.custom_chat_template
 
-        self.local_hf_config_path = copy_to_local(self.hf_config_path, use_shm=self.use_shm)
+        config_source = source_path if self.hf_config_path == self.path else self.hf_config_path
+        config_kwargs = revision_kwargs if self.hf_config_path == self.path else {}
+        self.local_hf_config_path = copy_to_local(config_source, use_shm=self.use_shm)
         self.generation_config = get_generation_config(
-            self.local_hf_config_path, trust_remote_code=self.trust_remote_code
+            self.local_hf_config_path, trust_remote_code=self.trust_remote_code, **config_kwargs
         )
 
         # construct hf_config
@@ -192,6 +208,7 @@ class HFModelConfig(BaseConfig):
                 self.local_hf_config_path,
                 trust_remote_code=self.trust_remote_code,
                 attn_implementation=attn_implementation,
+                **config_kwargs,
             )
         except ValueError as error:
             lookup_error = error.__cause__ or error.__context__
@@ -203,6 +220,7 @@ class HFModelConfig(BaseConfig):
                 self.local_hf_config_path,
                 trust_remote_code=self.trust_remote_code,
                 attn_implementation=attn_implementation,
+                **config_kwargs,
             )
 
         override_config_kwargs = {}
